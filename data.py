@@ -16,6 +16,18 @@ CACHE_SECONDS = 600
 LEVELS = ["Sector", "Industry", "Industry Group", "Industry Sub group"]
 TEXT_COLS = ["Name", "BSE Code", "NSE Code", "Industry"]   # never converted to numbers
 
+# app level -> exact column name in the "Sector Classification" tab
+MAP_COLS = {
+    "Sector": "Sector Name",
+    "Industry": "Industry New Name",
+    "Industry Group": "Igroup Name",             # not "Group": that is the BSE listing group (A, B, X…)
+    "Industry Sub group": "Industry Sub group",
+}
+BASIC_COL = "Industry"                           # used only when "Industry Sub group" is empty
+CODE_COLS = ["BSE Codes", "NSE Codes", "Security Code", "Security Id"]
+BLANKS = ["", "-", "#N/A", "None", "BSE"]        # "BSE" is what a failed lookup leaves behind
+UNMAPPED = "Unclassified"
+
 # When the results sheet uses a different name than the mapping sheet, link them here:
 #   "name in results sheet": "same thing's name in the mapping sheet (any level)"
 ALIASES = {
@@ -96,44 +108,86 @@ def clean_results(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def clean_mapping(m: pd.DataFrame) -> pd.DataFrame:
+    """One row per security: the four levels (blank = <NA>) plus its BSE / NSE codes."""
     m = m.copy()
     m.columns = [" ".join(str(c).split()) for c in m.columns]
     lower = {c.lower(): c for c in m.columns}
-    aliases = {
-        "Sector": ["sector", "sector name"],
-        "Industry": ["industry", "industry name"],
-        "Industry Group": ["industry group", "group name", "group"],
-        "Industry Sub group": ["industry sub group", "industry subgroup", "sub group name", "sub group"],
-    }
-    cols = {}
-    for target, names in aliases.items():
-        for n in names:
-            if n in lower:
-                cols[lower[n]] = target
-                break
-    m = m.rename(columns=cols)
-    missing = [c for c in LEVELS if c not in m.columns]
+    missing = [c for c in MAP_COLS.values() if c.lower() not in lower]
     if missing:
         raise ValueError(f"Mapping sheet is missing columns: {missing}")
-    m = m[LEVELS].copy()
+
+    def column(name: str) -> pd.Series:
+        if name.lower() not in lower:
+            return pd.Series(pd.NA, index=m.index, dtype="string")
+        s = m[lower[name.lower()]].astype("string").str.strip().str.replace("â€“", "–", regex=False)
+        return s.mask(s.isin(BLANKS))
+
+    out = pd.DataFrame({level: column(col) for level, col in MAP_COLS.items()})
+    out["_basic"] = column(BASIC_COL)
+    for c in CODE_COLS:
+        out[c] = column(c).str.upper().str.replace(r"\.0$", "", regex=True)
+    return out.reset_index(drop=True)
+
+
+def level_lookup(tree: pd.DataFrame, level: str) -> pd.DataFrame:
+    """name at `level` (as a matching key) -> that level and its parents (most common combination)."""
+    cols = LEVELS[: LEVELS.index(level) + 1]
+    part = tree.dropna(subset=cols)[cols].copy()
+    part["_key"] = key(part[level])
+    counts = part.value_counts(["_key"] + cols).reset_index()     # most frequent first
+    return counts.drop_duplicates("_key").set_index("_key")[cols]
+
+
+def fill_from(df: pd.DataFrame, keys: pd.Series, table: pd.DataFrame) -> None:
+    """Fill only the EMPTY levels of df, looking each row's key up in `table`."""
+    found = table.reindex(keys)
+    found.index = df.index
+    for c in table.columns:
+        df[c] = df[c].fillna(found[c])
+
+
+def attach_levels(results: pd.DataFrame, mapping: pd.DataFrame) -> pd.DataFrame:
+    """Adds Sector / Industry / Industry Group / Industry Sub group to every company.
+    1. the company's own row in the mapping sheet (BSE code, then NSE code)
+    2. parents of its sub group, taken from other companies
+    3. the results sheet's "Industry" text, looked up at every level"""
+    df = results.rename(columns={"Industry": "_raw"})
+    # the results sheet's own trailing "Industry" / "Igroup" columns: kept only as a last resort
+    own = {"Sector": "Industry.1", "Industry Group": "Igroup"}
+    backup = {lv: df[c].astype("string").str.strip() for lv, c in own.items() if c in df.columns}
+    df = df.drop(columns=[c for c in LEVELS + list(own.values()) if c in df.columns])
+
+    # code -> mapping row; when a code appears twice, the most complete row wins
+    best = mapping.assign(_n=mapping[LEVELS].notna().sum(axis=1)).sort_values("_n", ascending=False, kind="stable")
+    codes = pd.concat([best[LEVELS + ["_basic"]].assign(_code=best[c]) for c in CODE_COLS])
+    codes["_n"] = codes[LEVELS].notna().sum(axis=1)
+    codes = (codes.dropna(subset=["_code"]).sort_values("_n", ascending=False, kind="stable")
+             .drop_duplicates("_code").set_index("_code"))
+
+    found = pd.DataFrame(pd.NA, index=df.index, columns=LEVELS + ["_basic"], dtype="string")
+    for col in ["BSE Code", "NSE Code"]:
+        if col in df.columns:
+            hit = codes.reindex(df[col].astype("string").str.strip().str.upper().fillna(""))
+            hit.index = df.index
+            found = found.fillna(hit[found.columns])
     for c in LEVELS:
-        m[c] = m[c].astype(str).str.strip().str.replace("â€“", "–", regex=False)
-    m = m[(m != "").all(axis=1)]
-    return m.reset_index(drop=True)
+        df[c] = found[c]
+    df["Industry Sub group"] = df["Industry Sub group"].fillna(found["_basic"])
 
+    fill_from(df, key(df["Industry Sub group"]), level_lookup(mapping, "Industry Sub group"))
 
-def build_lookup(m: pd.DataFrame) -> pd.DataFrame:
-    """One row per matching key -> Sector / Industry / Industry Group / Industry Sub group.
-    The results sheet's "Industry" text is looked up at EVERY level of the mapping, lowest first."""
-    parts = []
-    for depth in range(len(LEVELS) - 1, -1, -1):          # Sub group → Group → Industry → Sector
-        level = LEVELS[depth]
-        part = m[LEVELS[: depth + 1]].copy()
-        part["_key"] = key(part[level])
-        part["_matched_on"] = level
-        parts.append(part.drop_duplicates("_key"))
-    lookup = pd.concat(parts, ignore_index=True)
-    return lookup[lookup["_key"] != ""].drop_duplicates("_key")   # lowest level wins
+    alias = (dict(zip(key(pd.Series(list(ALIASES), dtype=str)),
+                      key(pd.Series(list(ALIASES.values()), dtype=str)))) if ALIASES else {})
+    raw_key = key(df["_raw"]).map(lambda k: alias.get(k, k))
+    for level in reversed(LEVELS):                                # Sub group → … → Sector
+        fill_from(df, raw_key, level_lookup(mapping, level))
+
+    for level, s in backup.items():
+        df[level] = df[level].fillna(s.mask(s.isin(BLANKS)))
+    df["Industry Sub group"] = df["Industry Sub group"].fillna(df["_raw"])
+    for c in LEVELS:
+        df[c] = df[c].fillna(UNMAPPED).astype(str)
+    return df
 
 
 # ---------------------------------------------------------------- the one function the app uses
@@ -156,16 +210,7 @@ def get_data() -> tuple[pd.DataFrame, list[str]]:
     if "Industry" not in results.columns:
         raise DataError("The results sheet has no 'Industry' column, so companies can't be mapped.")
 
-    df = results.rename(columns={"Industry": "_raw"})
-    df = df.drop(columns=[c for c in LEVELS if c in df.columns])   # these come from the mapping
-    alias_key = (dict(zip(key(pd.Series(list(ALIASES), dtype=str)),
-                          key(pd.Series(list(ALIASES.values()), dtype=str)))) if ALIASES else {})
-    df["_key"] = key(df["_raw"]).map(lambda k: alias_key.get(k, k))
-    df = df.merge(build_lookup(mapping), on="_key", how="left")
-    # matched on a higher level (e.g. Industry Group): the company's own text is its sub group
-    df["Industry Sub group"] = df["Industry Sub group"].fillna(df["_raw"])
-    for c in LEVELS:
-        df[c] = df[c].fillna("")
+    df = attach_levels(results, mapping)
     for c in ["Name", "BSE Code", "NSE Code"]:
         if c in df.columns:
             df[c] = df[c].fillna("")
