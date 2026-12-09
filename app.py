@@ -15,7 +15,7 @@ Run:  streamlit run app.py
 import streamlit as st
 
 import ui
-from data import DataError, get_data
+from data import DataError, get_calc_data, get_data
 
 try:                                    # page files next to app.py …
     import all_data
@@ -55,6 +55,12 @@ TITLES = {
 ui.page_title(*TITLES.get(nav.title, TITLES["Dashboard"]))
 
 # filters are drawn here (not inside a page) so they stay set when you switch pages
+if nav.title == "Calculator":           # the calculator reads its own sheet (REVENUE / GP per quarter)
+    try:
+        df, numeric = get_calc_data()
+    except DataError as e:
+        st.error(str(e))
+        st.stop()
 view = ui.filter_bar(df)
 st.session_state["ctx"] = {"df": df, "view": view, "numeric": numeric}
 nav.run()

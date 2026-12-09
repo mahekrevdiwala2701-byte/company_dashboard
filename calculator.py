@@ -58,6 +58,10 @@ SIMPLE_OPS = {
 }
 # {X} = column X of the first quarter, {X+} = of the second quarter (the formula then moves along)
 EXAMPLES = {
+    "GP margin": "={GP} / {REVENUE}",
+    "Revenue growth vs previous quarter": "=({REVENUE+} / {REVENUE}) - 1",
+    "GP growth vs previous quarter": "=({GP+} / {GP}) - 1",
+    "Revenue − GP (costs)": "={REVENUE} - {GP}",
     "EBIT ÷ PAT": "={EBIT} / {PAT}",
     "PAT margin": "={PAT} / {SALES}",
     "Sales growth vs previous quarter": "=({SALES+} / {SALES}) - 1",
@@ -90,7 +94,7 @@ PALETTE = ["#0F766E", "#0284C7", "#D97706", "#E11D48", "#65A30D", "#7C3AED",
 # ---------------------------------------------------------------- quarters in the sheet
 def _label(metric: str) -> str:
     """SALES → Sales, SALES GROWTH → Sales Growth, OPM / PAT stay as they are."""
-    return " ".join(w.title() if w in ("SALES", "GROWTH") else w for w in metric.split())
+    return " ".join(w.title() if w in ("SALES", "REVENUE", "GROWTH") else w for w in metric.split())
 
 
 def quarter_info(numeric: list[str]):
@@ -221,7 +225,7 @@ def prepare(view: pd.DataFrame, numeric: list[str], text: str, summarize: str, f
     lookup = {c.lower(): c for c in columns}
     values, extra, error, used_all = [], {}, None, set()
     how = "SUM" if summarize == AUTO else summarize
-    sales_cols = by_metric.get("SALES", {})
+    sales_cols = by_metric.get("SALES") or by_metric.get("REVENUE") or {}
     for i, fq in enumerate(quarters):
         text_q, missing = for_quarter(text, by_metric, quarters, i, roll)
         if missing:
@@ -424,7 +428,7 @@ def _rename_refs(old: str, new: str) -> None:
 
 
 def _default_query(numeric: list[str]) -> None:
-    for name in ("EBIT ÷ PAT", "PAT margin"):
+    for name in ("GP margin", "EBIT ÷ PAT", "PAT margin"):
         f = example_formula(EXAMPLES[name], numeric)
         if f:
             _add_query(name, f)
@@ -547,7 +551,7 @@ def calc_dialog(view: pd.DataFrame, numeric: list[str], qid: int | None = None) 
         ss[f"{k}_fmt"] = ss.get(_k(qid, "fmt"), AUTO) if qid else AUTO
         ss[f"{k}_dec"] = int(ss.get(_k(qid, "dec"), 2)) if qid else 2
 
-    st.caption("Write it for one quarter, e.g. ='EBIT Q1 FY25' / 'PAT Q1 FY25' — the table works it out for "
+    st.caption("Write it for one quarter, e.g. ='GP Q1 FY25' / 'REVENUE Q1 FY25' — the table works it out for "
                "every quarter, one column per quarter. [Brackets] = another calculated field of this page.")
 
     # ---- quick builder
@@ -570,7 +574,7 @@ def calc_dialog(view: pd.DataFrame, numeric: list[str], qid: int | None = None) 
     left, right = st.columns([3, 2], gap="large")
     with left:
         name = st.text_input("Calculated field name", key=f"{k}_name", on_change=_name_typed, args=(k,))
-        formula = st.text_area("Formula", key=f"{k}_f", height=110, placeholder="='EBIT Q1 FY25' / 'PAT Q1 FY25'")
+        formula = st.text_area("Formula", key=f"{k}_f", height=110, placeholder="='GP Q1 FY25' / 'REVENUE Q1 FY25'")
         st.pills("Operators", OPERATORS, key=f"{k}_op", label_visibility="collapsed",
                  on_change=_insert, args=(f"{k}_f", f"{k}_op", "op"))
         f1, f2 = st.columns([3, 1], vertical_alignment="bottom")
@@ -581,7 +585,7 @@ def calc_dialog(view: pd.DataFrame, numeric: list[str], qid: int | None = None) 
         c1, c2, c3 = st.columns([1.4, 1, 0.8])
         summarize = c1.selectbox("Summarize by", SUMMARIZE_CALC, key=f"{k}_s",
                                  help="How a sector / group total is made before the formula runs (like the "
-                                      "pivot). **Auto** = SUM for amounts (Sales, OP, EBIT, PAT) and AVERAGE for "
+                                      "pivot). **Auto** = SUM for amounts (Revenue, GP, Sales, OP, EBIT, PAT) and AVERAGE for "
                                       "margins and growth, so a sector's PAT ÷ Sales = total PAT ÷ total Sales. "
                                       "CUSTOM: write summaries yourself, e.g. =SUM('PAT') / COUNTA('NSE Code').")
         fmt = c2.selectbox("Format", list(FORMATS), format_func=FORMATS.get, key=f"{k}_fmt",
@@ -723,7 +727,7 @@ def _render() -> None:
     by_metric, quarters = quarter_info(numeric)
     _keep_values()
     if not quarters:
-        st.warning("No quarter columns found (like 'Sales Q1 FY25'), so there is nothing to work out per quarter.")
+        st.warning("No quarter columns found (like 'REVENUE Q1 FY25'), so there is nothing to work out per quarter.")
         return
     ss["_calc_cols"] = [_label(m) for m in by_metric]
     levels_here = [lv for lv in LEVELS if lv in view.columns]

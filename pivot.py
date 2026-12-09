@@ -103,7 +103,7 @@ SHEET_NAMES = [
     ["Sales growth Q2 FY27", "OP Growth Q2 FY27", "OPM Delta Q2 FY27",
      "EBIT Growth Q2 FY27", "EBITM Delta Q2 FY27", "PAT Growth Q2 FY27"],
 ]
-_QCOL = re.compile(r"^(Sales|OP|OPM|EBIT|EBIT ?M|PAT)(\s+Growth)?\s+Q([1-4])\s*FY\s?(\d{2})$", re.I)
+_QCOL = re.compile(r"^(Sales|Revenue|GP|OP|OPM|EBIT|EBIT ?M|PAT)(\s+Growth)?\s+Q([1-4])\s*FY\s?(\d{2})$", re.I)
 
 
 def _quarter_columns(numeric: list[str]) -> dict[tuple, str]:

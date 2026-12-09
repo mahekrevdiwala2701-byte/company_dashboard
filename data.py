@@ -6,6 +6,8 @@ import streamlit as st
 # ---------------------------------------------------------------- config
 RESULTS_SHEET_ID = "1Q1Siumntv5nBbH8D282S7Bnltl7Ys_PaScFXD_Z__KE"
 RESULTS_GID = "1378148789"
+# Calculator tab reads this tab instead (Name, codes, Industry, Industry, Igroup, REVENUE Qx FYyy, GP Qx FYyy)
+CALC_GID = "1366057729"
 
 MAPPING_SHEET_ID = "1pntnJ9EKu9LaO3NxH1HLldTy-FUKoNTAyP9Bf5zlNio"
 MAPPING_GID = "2065898873"
@@ -51,6 +53,22 @@ def load_results() -> pd.DataFrame:
         keep_default_na=False
     )
 
+
+
+@st.cache_data(ttl=CACHE_SECONDS, show_spinner=False)
+def load_calc_results() -> pd.DataFrame:
+    """Calculator sheet. The header row is found automatically (the first row that has 'Name')."""
+    raw = pd.read_csv(csv_url(RESULTS_SHEET_ID, CALC_GID), header=None, dtype=str, keep_default_na=False)
+    head = next((i for i in range(min(10, len(raw)))
+                 if raw.iloc[i].astype(str).str.strip().str.lower().eq("name").any()), 0)
+    cols, seen = [], {}
+    for c in raw.iloc[head].astype(str).str.strip():
+        n = seen.get(c, 0)
+        cols.append(c if n == 0 else f"{c}.{n}")       # 2nd "Industry" → "Industry.1" (the Sector backup)
+        seen[c] = n + 1
+    out = raw.iloc[head + 1:].reset_index(drop=True)
+    out.columns = cols
+    return out
 
 
 @st.cache_data(ttl=CACHE_SECONDS, show_spinner=False)
@@ -195,12 +213,9 @@ class DataError(Exception):
     """Raised with a user-friendly message when a sheet can't be used."""
 
 
-@st.cache_data(ttl=CACHE_SECONDS, show_spinner="Loading data from Google Sheets…")
-def get_data() -> tuple[pd.DataFrame, list[str]]:
-    """Returns (companies joined with Sector › Industry › Group › Sub group, numeric column names).
-    Cached: the sheets are downloaded and processed once every CACHE_SECONDS, not on every click."""
+def _build(load) -> tuple[pd.DataFrame, list[str]]:
     try:
-        results = clean_results(load_results())
+        results = clean_results(load())
     except Exception as e:
         raise DataError(f"Couldn't load the results sheet: {e}") from e
     try:
@@ -223,3 +238,15 @@ def get_data() -> tuple[pd.DataFrame, list[str]]:
                if not c.startswith("_") and c not in TEXT_COLS + LEVELS
                and pd.api.types.is_numeric_dtype(df[c])]
     return df, numeric
+
+@st.cache_data(ttl=CACHE_SECONDS, show_spinner="Loading data from Google Sheets…")
+def get_data() -> tuple[pd.DataFrame, list[str]]:
+    """Returns (companies joined with Sector › Industry › Group › Sub group, numeric column names).
+    Cached: the sheets are downloaded and processed once every CACHE_SECONDS, not on every click."""
+    return _build(load_results)
+
+
+@st.cache_data(ttl=CACHE_SECONDS, show_spinner="Loading calculator sheet…")
+def get_calc_data() -> tuple[pd.DataFrame, list[str]]:
+    """Same as get_data, but from the calculator tab (REVENUE / GP per quarter)."""
+    return _build(load_calc_results)
